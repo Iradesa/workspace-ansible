@@ -128,3 +128,33 @@ decisions against a fake t3c.
 
 A workspace on forks adds its own vars, `/etc` templates and tasks under `fork/`, which
 upstream never commits to; see [docs/fork-overlay.md](docs/fork-overlay.md).
+
+## Dagu failure triage
+
+The playbook renders `/etc/dagu/triage.json` (from `dagu_triage_*` variables,
+disabled by default until prerequisites are in place), installs
+`/usr/local/bin/dagu-triage-hook` and `/usr/local/bin/dagu-triage-reconcile`,
+creates persistent incident state under `~/.local/share/dagu/triage-state`,
+and (when enabled) deploys a scheduled recovery DAG under
+`/workflows/local/dags/_managed/dagu-triage-recover.yml` (git-excluded via
+`info/exclude`), registers `/workflows/local` as a T3 Code project through
+`ensure-t3-project`, and reconciles Dagu's built-in notification command
+channel and routes across the global route set, non-inheriting workspace route
+sets, and per-DAG notification overrides while preserving existing
+destinations.
+
+`dagu-triage-reconcile --audit` checks coverage across every effective scope
+(including both DAG-wide and subscription event filters) and `--notify-on-gap`
+sends an independent `notify-send` alert on drift. The scheduled
+`dagu-triage-recover` DAG runs `dagu-triage-reconcile --maintain --notify-on-gap`
+before draining pending incidents so fresh containers finish T3 project
+registration and route reconciliation automatically after Dagu and T3 Code
+start, and ongoing route drift is surfaced automatically. Disabling
+`dagu_triage_enabled` removes the recovery schedule and disables the managed
+command channel only when triage was provisioned here (via
+`triage-state/provisioned.json`), retaining incident state, inline target
+secrets, and unrelated notification configuration untouched.
+`tests/dagu-failure-triage.sh` verifies template rendering, fork overrides,
+reconciliation, secret preservation against a live webhook receiver, silenced
+route preservation, coverage audits, first-boot maintenance, and both
+unauthenticated and authenticated (`auth.mode: builtin`) Dagu 2.27 instances.
