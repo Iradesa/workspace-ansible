@@ -23,4 +23,13 @@ queues:
     - name: t3code
       max_concurrency: 1
 
-# TODO: OIDC/Vault
+# Local failure-triage reconciliation calls Dagu over loopback. Default to
+# auth.mode: none only when /usr/local/bin/dagu-service binds loopback (rebuilt
+# workspaces via workspace-template, fronted by this container's :18080 mTLS
+# Caddy proxy behind host Caddy Pocket ID auth). Pre-rebuild containers binding
+# 0.0.0.0:8080 keep auth.mode: builtin automatically so direct port 8080 is
+# never exposed without login on the shared homelab Docker network. Override
+# dagu_auth_mode (and set dagu_triage_auth_vault_path if triage stays enabled)
+# in fork/vars.yml if needed.
+auth:
+  mode: {{ dagu_auth_mode | default('none' if (dagu_loopback_bound | default(false)) else 'builtin') }}

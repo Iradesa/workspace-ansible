@@ -11,8 +11,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d /tmp/agent.XXXXXXXX)"
 pid=""
 wh_pid=""
+extra_pids=()
 cleanup() {
-    for p in "${pid:-}" "${wh_pid:-}"; do
+    for p in "${pid:-}" "${wh_pid:-}" "${extra_pids[@]:-}"; do
         if [ -n "$p" ]; then
             kill "$p" 2>/dev/null || true
             wait "$p" 2>/dev/null || true
@@ -27,11 +28,14 @@ checks=0
 pass() { checks=$((checks + 1)); echo "ok   $*"; }
 
 # ---------------------------------------------------------------------------
-# 1. Template rendering (default + fork overlay override)
+# 1. Template rendering (legacy 0.0.0.0 vs loopback 127.0.0.1 + fork overlay override)
 # ---------------------------------------------------------------------------
 mkdir -p "$tmp/play/templates/etc/dagu" "$tmp/etc" "$tmp/out"
-cp "$root/templates/etc/dagu/triage.json.j2" "$tmp/play/templates/etc/dagu/"
-printf 'workspace: toolchain\nname: Toolchain\norg: wyrd-company\n' >"$tmp/etc/config.yml"
+cp "$root/templates/etc/dagu/triage.json.j2" "$root/templates/etc/dagu/config.yml.j2" "$tmp/play/templates/etc/dagu/"
+printf 'workspace: toolchain\nname: Toolchain\norg: wyrd-company\ndomain_name: toolchain.wyrd.internal\n' >"$tmp/etc/config.yml"
+printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 0.0.0.0 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-legacy"
+printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 127.0.0.1 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-loopback"
+printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host="::1" --port="52823" --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-ipv6"
 
 "$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
 import sys, yaml
@@ -58,28 +62,52 @@ body = body.replace("/etc/{{", tmp + "/out/etc/{{").replace('"/etc/{{', '"' + tm
 open(tmp + "/play/play.yml", "w").write(body)
 PY
 
-ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
-    ansible-playbook "$tmp/play/play.yml" >/dev/null
-
 rendered="$tmp/out/etc/dagu/triage.json"
+dagu_cfg="$tmp/out/etc/dagu/config.yml"
+
+# 1a. Legacy 0.0.0.0 container MUST retain auth.mode: builtin and keep triage off by default.
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/play/play.yml" -e "dagu_service_script=$tmp/dagu-service-legacy" >/dev/null
 [ -f "$rendered" ] || fail "triage.json was not rendered"
-[ "$(jq -r '.enabled' "$rendered")" = "false" ] || fail "default enabled must be false"
+[ -f "$dagu_cfg" ] || fail "dagu config.yml was not rendered"
+grep -Eq '^[[:space:]]+mode:[[:space:]]*builtin$' "$dagu_cfg" || fail "legacy 0.0.0.0 container must keep auth.mode: builtin"
+[ "$(jq -r '.enabled' "$rendered")" = "false" ] || fail "legacy 0.0.0.0 container must keep triage disabled by default"
+pass "legacy 0.0.0.0 dagu-service keeps auth.mode: builtin and triage disabled by default"
+
+# 1b. Rebuilt loopback 127.0.0.1 container defaults to auth.mode: none and triage enabled.
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/play/play.yml" -e "dagu_service_script=$tmp/dagu-service-loopback" >/dev/null
+grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "loopback dagu auth.mode must be none"
+[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "loopback default enabled must be true"
+[ "$(jq -r '.command_timeout_sec' "$rendered")" = "25" ] || fail "default command_timeout_sec must be 25"
+[ "$(jq -r '.dagu_auth_vault_path' "$rendered")" = "" ] || fail "default dagu_auth_vault_path must be empty"
+[ "$(jq -r '.dagu_public_url' "$rendered")" = "https://workflows.toolchain.wyrd.internal" ] || fail "dagu_public_url mismatch"
 [ "$(jq -r '.workspace' "$rendered")" = "toolchain" ] || fail "workspace mismatch"
 [ "$(jq -r '.t3_provider' "$rendered")" = "codex" ] || fail "provider mismatch"
 [ "$(jq -r '.t3_model' "$rendered")" = "gpt-6.1-terra" ] || fail "model mismatch"
 [ "$(jq -r '.t3_options[0]' "$rendered")" = "reasoningEffort=high" ] || fail "reasoning option mismatch"
 [ "$(jq -r '.t3_project' "$rendered")" = "/workflows/local" ] || fail "default project mismatch"
-pass "template default rendering"
+pass "loopback 127.0.0.1 template default rendering (auth.mode: none + triage enabled)"
+
+# 1c. Quoted IPv6 loopback (--host="::1" --port="52823") propagates http://[::1]:52823 consistently.
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/play/play.yml" -e "dagu_service_script=$tmp/dagu-service-ipv6" >/dev/null
+grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "ipv6 loopback dagu auth.mode must be none"
+[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "ipv6 loopback default enabled must be true"
+[ "$(jq -r '.dagu_url' "$rendered")" = "http://[::1]:52823" ] || fail "ipv6 loopback dagu_url mismatch: $(jq -r '.dagu_url' "$rendered")"
+pass "quoted IPv6 loopback (--host=\"::1\" --port=\"52823\") propagates http://[::1]:52823 consistently"
 
 mkdir -p "$tmp/play/fork"
 cat >"$tmp/play/fork/vars.yml" <<'YAML'
-dagu_triage_enabled: true
+dagu_auth_mode: builtin
+dagu_triage_enabled: false
 dagu_triage_escalation_target: boblangley
 dagu_triage_max_threads_per_hour: 3
 YAML
 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
     ansible-playbook "$tmp/play/play.yml" >/dev/null
-[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "fork override enabled failed"
+grep -Eq '^[[:space:]]+mode:[[:space:]]*builtin$' "$dagu_cfg" || fail "fork override dagu_auth_mode failed"
+[ "$(jq -r '.enabled' "$rendered")" = "false" ] || fail "fork override enabled failed"
 [ "$(jq -r '.escalation_target' "$rendered")" = "boblangley" ] || fail "fork override escalation_target failed"
 [ "$(jq -r '.max_threads_per_hour' "$rendered")" = "3" ] || fail "fork override max_threads_per_hour failed"
 pass "template fork-overlay overrides"
@@ -305,6 +333,7 @@ play = yaml.safe_load(open(src))[0]
 vscode_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as vscode")
 names = {
     "Check whether local Dagu server is reachable",
+    "Record Dagu reachability status",
     "Check for Dagu failure triage provisioning marker when disabled (for rollback)",
     "Reconcile Dagu failure triage notification routes",
 }
@@ -354,17 +383,32 @@ set -e
 grep -Fq "HTTP 401" <<<"$unauth_err" || fail "expected HTTP 401 message: $unauth_err"
 pass "authenticated Dagu rejects unauthenticated reconcile cleanly"
 
-# With Wyrwood (stubbed bao) returning admin username/password, login + reconcile + audit succeed.
+# With Wyrwood (stubbed bao) returning admin username/password, render a fork overlay
+# combining dagu_auth_mode: builtin + dagu_triage_enabled: true + dagu_triage_auth_vault_path
+# and verify end-to-end login + reconcile + audit using the rendered triage.json.
+cat >"$tmp/play/fork/vars.yml" <<YAML
+dagu_auth_mode: builtin
+dagu_triage_enabled: true
+dagu_triage_dagu_url: http://127.0.0.1:$port2
+dagu_triage_auth_vault_path: kv/workspace/dagu/admin
+dagu_triage_state_dir: $tmp/state2
+YAML
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/play/play.yml" >/dev/null
+grep -Eq '^[[:space:]]+mode:[[:space:]]*builtin$' "$dagu_cfg" || fail "builtin+triage fork overlay failed to render auth.mode: builtin"
+[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "builtin+triage fork overlay enabled mismatch"
+[ "$(jq -r '.dagu_auth_vault_path' "$rendered")" = "kv/workspace/dagu/admin" ] || fail "builtin+triage fork overlay vault path mismatch"
+
 cat >"$tmp/stubs/bao" <<'SH'
 #!/usr/bin/env bash
 printf '{"data":{"data":{"username":"admin","password":"TestAdminPassword123!"}}}\n'
 SH
 chmod +x "$tmp/stubs/bao"
-auth_out=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage2.json")
+auth_out=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$rendered")
 [ "$(jq -r '.ok' <<<"$auth_out")" = "true" ] || fail "authenticated reconcile failed: $auth_out"
-auth_audit=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage2.json" --audit)
+auth_audit=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$rendered" --audit)
 [ "$(jq -r '.ok' <<<"$auth_audit")" = "true" ] || fail "authenticated audit failed: $auth_audit"
-pass "authenticated Dagu reconciles and audits using Wyrwood admin credentials"
+pass "fork overlay (auth.mode: builtin + triage enabled + vault path) reconciles and audits cleanly"
 
 # ---------------------------------------------------------------------------
 # 4. Partial provisioning failure still records ownership so disabled Ansible rolls back
@@ -446,5 +490,420 @@ PATH="$tmp/stubs:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARS
 curl -fsS "http://127.0.0.1:$port2/api/v1/notification-channels/$partial_ch" \
     -H "Authorization: Bearer $admin_tok" | jq -e '.enabled == false' >/dev/null || fail "partially provisioned channel stayed enabled after disabled-mode rollback"
 pass "partial provisioning records ownership before mutation and disabled Ansible rolls it back cleanly"
+
+kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+kill "$wh_pid"; wait "$wh_pid" 2>/dev/null || true; wh_pid=""
+
+# ---------------------------------------------------------------------------
+# 5. Restart task: error propagation, down-service skip, and live s6-svc -wr PID swap
+# ---------------------------------------------------------------------------
+# 5a. Failing s6-svc must fail the Ansible task (rc != 0) and never report changed=true.
+mkdir -p "$tmp/s6-fail-bin"
+cat >"$tmp/s6-fail-bin/s6-svok" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+cat >"$tmp/s6-fail-bin/s6-svstat" <<'SH'
+#!/usr/bin/env bash
+echo true
+SH
+cat >"$tmp/s6-fail-bin/s6-svc" <<'SH'
+#!/usr/bin/env bash
+echo "s6-svc simulated failure" >&2
+exit 111
+SH
+chmod +x "$tmp/s6-fail-bin/"*
+
+"$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
+import sys, yaml
+src, tmp = sys.argv[1:]
+play = yaml.safe_load(open(src))[0]
+root_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as root")
+restart_task = next(t for t in root_block["block"] if t.get("name") == "Restart dagu when its server configuration changed")
+
+def write_play(out_path, cmd_prefix, svc_dir):
+    t = yaml.safe_load(yaml.safe_dump(restart_task))
+    t["ansible.builtin.shell"]["cmd"] = (
+        t["ansible.builtin.shell"]["cmd"]
+        .replace("/command/", cmd_prefix + "/")
+        .replace("/run/service/dagu", svc_dir)
+    )
+    out = [{
+        "name": "restart-test",
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars": {
+            "rendered_templates": {"results": [{"changed": True, "dest": "/etc/dagu/config.yml"}]}
+        },
+        "tasks": [t],
+    }]
+    open(out_path, "w").write(yaml.safe_dump(out))
+
+write_play(f"{tmp}/restart-fail.yml", f"{tmp}/s6-fail-bin", f"{tmp}/fake-svc")
+write_play(f"{tmp}/restart-live.yml", "/command", f"{tmp}/live-s6-svc")
+PY
+
+set +e
+fail_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/restart-fail.yml" 2>&1)
+fail_rc=$?
+set -e
+[ "$fail_rc" -ne 0 ] || fail "restart task masked failing s6-svc: $fail_out"
+grep -Fq "failed=1" <<<"$fail_out" || fail "expected failed=1 in ansible output: $fail_out"
+grep -Fq "changed=0" <<<"$fail_out" || fail "failing s6-svc must not report changed: $fail_out"
+pass "restart task propagates s6-svc failure instead of reporting changed=true"
+
+# 5b. Real s6-supervise: down service is skipped cleanly; up service swaps PID before task returns.
+mkdir -p "$tmp/live-s6-svc"
+touch "$tmp/live-s6-svc/down"
+cat >"$tmp/live-s6-svc/run" <<'SH'
+#!/bin/sh
+trap 'sleep 0.3; exit 0' TERM
+while true; do sleep 0.1; done
+SH
+chmod +x "$tmp/live-s6-svc/run"
+
+/command/s6-supervise "$tmp/live-s6-svc" >/dev/null 2>&1 &
+sup_pid=$!
+extra_pids+=("$sup_pid")
+for _ in $(seq 1 40); do
+    if /command/s6-svok "$tmp/live-s6-svc" 2>/dev/null; then break; fi
+    sleep 0.05
+done
+
+down_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/restart-live.yml")
+grep -Fq "changed=0" <<<"$down_out" || fail "supervised-but-down service should not restart: $down_out"
+
+/command/s6-svc -u "$tmp/live-s6-svc"
+pid_before=""
+for _ in $(seq 1 40); do
+    pid_before=$(/command/s6-svstat -p "$tmp/live-s6-svc" 2>/dev/null || true)
+    if [[ "$pid_before" =~ ^[0-9]+$ ]]; then break; fi
+    sleep 0.05
+done
+[ -n "$pid_before" ] || fail "failed to start test s6 service"
+
+up_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/restart-live.yml")
+pid_after=$(/command/s6-svstat -p "$tmp/live-s6-svc")
+grep -Fq "changed=1" <<<"$up_out" || fail "running s6 service restart did not report changed=1: $up_out"
+[ "$pid_before" != "$pid_after" ] || fail "s6-svc -wr returned before PID changed ($pid_before == $pid_after)"
+/command/s6-svc -dx "$tmp/live-s6-svc" || true
+wait "$sup_pid" 2>/dev/null || true
+pass "restart task skips down service and confirms process replacement via s6-svc -wr"
+
+# ---------------------------------------------------------------------------
+# 6. Post-restart health wait enforces a single wall-clock deadline
+# ---------------------------------------------------------------------------
+"$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
+import sys, yaml
+src, tmp = sys.argv[1:]
+play = yaml.safe_load(open(src))[0]
+vscode_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as vscode")
+names = {
+    "Wait for restarted local Dagu server to become healthy",
+    "Check whether local Dagu server is reachable",
+    "Record Dagu reachability status",
+}
+selected = [t for t in vscode_block["block"] if t.get("name") in names]
+selected.append({
+    "name": "Write reachability result",
+    "ansible.builtin.copy": {
+        "content": "{{ dagu_reachable | to_json }}",
+        "dest": "{{ result_file }}",
+    },
+})
+out = [{
+    "name": "health-wait-test",
+    "hosts": "localhost",
+    "connection": "local",
+    "gather_facts": False,
+    "vars": {
+        "dagu_restarted": {"changed": True},
+    },
+    "tasks": selected,
+}]
+open(f"{tmp}/health-wait.yml", "w").write(yaml.safe_dump(out))
+PY
+
+health_port=$((18600 + RANDOM % 1000))
+python3 - "$health_port" <<'PY' &
+import http.server, sys, time
+port = int(sys.argv[1])
+flaky_calls = {"n": 0}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/503"):
+            self.send_response(503); self.end_headers(); self.wfile.write(b"unavailable")
+        elif self.path.startswith("/slow"):
+            time.sleep(5)
+            try:
+                self.send_response(503); self.end_headers()
+            except OSError:
+                pass
+        elif self.path.startswith("/flaky"):
+            flaky_calls["n"] += 1
+            if flaky_calls["n"] == 1:
+                self.send_response(503); self.end_headers()
+            else:
+                self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+        elif self.path.startswith("/trickle200") or self.path.startswith("/trickle503"):
+            status = "200 OK" if self.path.startswith("/trickle200") else "503 Service Unavailable"
+            try:
+                self.wfile.write(f"HTTP/1.1 {status}\r\n".encode())
+                self.wfile.flush()
+                for i in range(10):
+                    time.sleep(0.4)
+                    self.wfile.write(f"X-Pad-{i}: ok\r\n".encode())
+                    self.wfile.flush()
+                self.wfile.write(b"Content-Length: 2\r\n\r\nok")
+                self.wfile.flush()
+            except OSError:
+                pass
+        else:
+            self.send_response(404); self.end_headers()
+    def log_message(self, *args): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+health_pid=$!
+extra_pids+=("$health_pid")
+sleep 0.2
+
+python3 - "$tmp/health-wait.yml" "$health_port" "$tmp" <<'PY'
+import json, os, subprocess, sys, time
+play, port, tmp = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False")
+
+def run_case(prefix, wait_sec, expect_reachable, max_wall_sec):
+    res_file = f"{tmp}/reach-{prefix}.json"
+    t0 = time.monotonic()
+    r = subprocess.run(
+        ["ansible-playbook", play,
+         "-e", f"dagu_triage_dagu_url=http://127.0.0.1:{port}/{prefix}",
+         "-e", f"dagu_restart_wait_sec={wait_sec}",
+         "-e", f"result_file={res_file}"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    elapsed = time.monotonic() - t0
+    val = json.loads(open(res_file).read())
+    assert val is expect_reachable, f"{prefix}: expected dagu_reachable={expect_reachable}, got {val}"
+    assert elapsed <= max_wall_sec, f"{prefix}: wall time {elapsed:.2f}s exceeded {max_wall_sec}s"
+    return elapsed
+
+# Measure warm Ansible baseline on the quick flaky-to-200 case, then verify strict budgets on 503, slow, and trickling headers.
+e_flaky = run_case("flaky", 5, True, 4.5)
+e_503 = run_case("503", 3, False, 4.8)
+e_slow = run_case("slow", 2, False, 3.8)
+e_trickle503 = run_case("trickle503", 2, False, 3.8)
+e_trickle200 = run_case("trickle200", 2, False, 3.8)
+print(
+    f"health-wait timings: flaky={e_flaky:.2f}s (200), 503={e_503:.2f}s (3s), "
+    f"slow={e_slow:.2f}s (2s), trickle503={e_trickle503:.2f}s (2s), trickle200={e_trickle200:.2f}s (2s)"
+)
+PY
+pass "post-restart health wait enforces wall-clock deadline on 503, slow, and trickling-header endpoints"
+
+# ---------------------------------------------------------------------------
+# 7. In-container Caddy mTLS proxy in front of loopback Dagu 2.27
+# ---------------------------------------------------------------------------
+if command -v caddy >/dev/null 2>&1; then
+    mkdir -p "$tmp/mtls/etc/caddy/system.d" "$tmp/mtls/dags" "$tmp/mtls/home" "$tmp/mtls/play/templates"
+    cp "$root/templates/dagu-proxy.caddy.j2" "$tmp/mtls/play/templates/"
+    cat >"$tmp/mtls/etc/caddy/Caddyfile" <<CADDY
+{
+	admin unix/$tmp/mtls/admin.sock
+}
+
+import $tmp/mtls/etc/caddy/system.d/*.caddy
+CADDY
+
+    # Create test homelab CA and client certificates (single-SAN, multi-SAN, other, suffix/prefix/space spoofs).
+    /usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$tmp/mtls/ca.key" -out "$tmp/mtls/ca.crt" -days 1 -nodes \
+        -subj "/CN=Test Homelab Root CA" >/dev/null 2>&1
+    for spec in \
+        'edge|DNS:edge.homelab.internal' \
+        'edge_multi|DNS:ingress.homelab.internal,DNS:edge.homelab.internal' \
+        'other|DNS:other.homelab.internal' \
+        'suffix_spoof|DNS:badedge.homelab.internal' \
+        'prefix_spoof|DNS:edge.homelab.internal.evil' \
+        'space_spoof|DNS:"evil edge.homelab.internal"'; do
+        cname="${spec%%|*}"
+        csan="${spec#*|}"
+        printf 'subjectAltName=%s\nextendedKeyUsage=clientAuth\n' "$csan" >"$tmp/mtls/$cname.ext"
+        /usr/bin/openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -keyout "$tmp/mtls/$cname.key" -out "$tmp/mtls/$cname.csr" -nodes \
+            -subj "/CN=$cname" >/dev/null 2>&1
+        /usr/bin/openssl x509 -req -in "$tmp/mtls/$cname.csr" \
+            -CA "$tmp/mtls/ca.crt" -CAkey "$tmp/mtls/ca.key" -CAcreateserial \
+            -out "$tmp/mtls/$cname.crt" -days 1 -extfile "$tmp/mtls/$cname.ext" >/dev/null 2>&1
+    done
+
+    dagu_mtls_port=$((18700 + RANDOM % 1000))
+    proxy_mtls_port=$((18800 + RANDOM % 1000))
+    edge_mtls_port=$((18900 + RANDOM % 500))
+
+    cat >"$tmp/mtls/dagu.yml" <<YAML
+skip_examples: true
+auth:
+  mode: none
+paths:
+  dags_dir: $tmp/mtls/dags
+YAML
+    DAGU_COORDINATOR_ENABLED=false DAGU_HOME="$tmp/mtls/home" \
+        dagu start-all --host 127.0.0.1 --port "$dagu_mtls_port" --config "$tmp/mtls/dagu.yml" >"$tmp/mtls/dagu.log" 2>&1 &
+    dagu_mtls_pid=$!
+    extra_pids+=("$dagu_mtls_pid")
+    for _ in $(seq 1 40); do
+        if curl -fsS "http://127.0.0.1:$dagu_mtls_port/api/v1/health" >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+
+    "$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" "$dagu_mtls_port" "$proxy_mtls_port" <<'PY'
+import sys, yaml
+src, tmp, dagu_port, proxy_port = sys.argv[1:]
+play = yaml.safe_load(open(src))[0]
+root_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as root")
+names = {
+    "Check homelab CA certificate and Caddy installation for Dagu mTLS proxy",
+    "Ensure self-signed TLS certificate exists for Dagu mTLS proxy",
+    "Deploy Caddy mTLS proxy snippet for Dagu",
+    "Remove Caddy mTLS proxy snippet for Dagu when disabled",
+    "Reload caddy when its configuration changed",
+}
+selected = []
+for t in root_block["block"]:
+    if t.get("name") in names:
+        t = yaml.safe_load(yaml.safe_dump(t))
+        for module in t.values():
+            if isinstance(module, dict):
+                module.pop("owner", None); module.pop("group", None)
+        selected.append(t)
+selected = yaml.safe_load(yaml.safe_dump(selected).replace("/etc/caddy/", f"{tmp}/mtls/etc/caddy/"))
+out = [{
+    "name": "mtls-proxy-test",
+    "hosts": "localhost",
+    "connection": "local",
+    "gather_facts": False,
+    "vars": {
+        "dagu_proxy_enabled": True,
+        "dagu_proxy_port": int(proxy_port),
+        "dagu_proxy_cert_file": f"{tmp}/mtls/etc/caddy/dagu-proxy.crt",
+        "dagu_proxy_key_file": f"{tmp}/mtls/etc/caddy/dagu-proxy.key",
+        "dagu_proxy_client_ca_file": f"{tmp}/mtls/ca.crt",
+        "caddy_config_file": f"{tmp}/mtls/etc/caddy/Caddyfile",
+        "caddy_admin_socket": f"{tmp}/mtls/admin.sock",
+        "dagu_triage_dagu_url": f"http://127.0.0.1:{dagu_port}",
+    },
+    "tasks": selected,
+}]
+open(f"{tmp}/mtls/play/play.yml", "w").write(yaml.safe_dump(out))
+PY
+
+    ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml" >/dev/null
+    [ -s "$tmp/mtls/etc/caddy/dagu-proxy.crt" ] || fail "dagu-proxy.crt was not generated"
+    [ -s "$tmp/mtls/etc/caddy/dagu-proxy.key" ] || fail "dagu-proxy.key was not generated"
+    [ -s "$tmp/mtls/etc/caddy/system.d/dagu-proxy.caddy" ] || fail "dagu-proxy.caddy was not rendered"
+
+    # Re-run must be idempotent (changed=0).
+    idem_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml")
+    grep -Fq "changed=0" <<<"$idem_out" || fail "dagu mTLS proxy tasks not idempotent: $idem_out"
+
+    # Validate and start workspace Caddy (with live admin socket) + simulated host edge Caddy.
+    caddy validate --config "$tmp/mtls/etc/caddy/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "rendered dagu-proxy.caddy failed caddy validate"
+    caddy run --config "$tmp/mtls/etc/caddy/Caddyfile" --adapter caddyfile >"$tmp/mtls/ws-caddy.log" 2>&1 &
+    ws_caddy_pid=$!
+    extra_pids+=("$ws_caddy_pid")
+    for _ in $(seq 1 40); do
+        if [ -S "$tmp/mtls/admin.sock" ]; then break; fi
+        sleep 0.1
+    done
+    [ -S "$tmp/mtls/admin.sock" ] || fail "workspace Caddy admin socket did not appear"
+
+    cat >"$tmp/mtls/edge.Caddyfile" <<CADDY
+{
+	admin off
+	auto_https off
+}
+
+http://:$edge_mtls_port {
+	reverse_proxy 127.0.0.1:$proxy_mtls_port {
+		header_up Host dagu-proxy.local
+		header_up X-Forwarded-Host {http.request.host}
+		transport http {
+			tls
+			tls_insecure_skip_verify
+			tls_server_name dagu-proxy.local
+			tls_client_auth $tmp/mtls/edge.crt $tmp/mtls/edge.key
+		}
+	}
+}
+CADDY
+    caddy run --config "$tmp/mtls/edge.Caddyfile" --adapter caddyfile >"$tmp/mtls/edge-caddy.log" 2>&1 &
+    edge_caddy_pid=$!
+    extra_pids+=("$edge_caddy_pid")
+    sleep 0.8
+
+    # 1. Through host edge Caddy -> reaches Dagu 2.27 health endpoint (HTTP 200, healthy).
+    edge_body=$(curl -fsS -H "Host: workflows.kaizen.wyrd.internal" "http://127.0.0.1:$edge_mtls_port/api/v1/health")
+    [ "$(jq -r '.status' <<<"$edge_body")" = "healthy" ] || fail "edge mTLS proxy did not reach Dagu health: $edge_body"
+
+    # 2. Multi-SAN edge cert directly to workspace Caddy -> HTTP 200.
+    multi_code=$(curl -sk -o /dev/null -w '%{http_code}' \
+        --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+        --cert "$tmp/mtls/edge_multi.crt" --key "$tmp/mtls/edge_multi.key" \
+        "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health")
+    [ "$multi_code" = "200" ] || fail "multi-SAN edge cert expected 200, got $multi_code"
+
+    # 3. Missing client cert -> TLS handshake failure.
+    set +e
+    curl -sk --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+        "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health" >/dev/null 2>&1
+    nocert_rc=$?
+    set -e
+    [ "$nocert_rc" -ne 0 ] || fail "unauthenticated TLS request without client cert was accepted!"
+
+    # 4. Wrong SAN and prefix/suffix/space spoofed SANs signed by the same CA -> HTTP 403.
+    for bad in other suffix_spoof prefix_spoof space_spoof; do
+        bad_code=$(curl -sk -o /dev/null -w '%{http_code}' \
+            --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+            --cert "$tmp/mtls/$bad.crt" --key "$tmp/mtls/$bad.key" \
+            "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health")
+        [ "$bad_code" = "403" ] || fail "client cert $bad expected 403, got $bad_code"
+    done
+
+    # 5. Mismatched cert/key pair is detected, regenerated, and activated via forced Caddy reload (serial changes over TLS).
+    serial_before=$(/usr/bin/openssl s_client -connect "127.0.0.1:$proxy_mtls_port" -servername dagu-proxy.local \
+        -cert "$tmp/mtls/edge.crt" -key "$tmp/mtls/edge.key" </dev/null 2>/dev/null \
+        | /usr/bin/openssl x509 -noout -serial)
+    [ -n "$serial_before" ] || fail "failed to read served TLS certificate serial before rotation"
+    # Replace private key with an unrelated valid ECDSA key so cert and key no longer match.
+    cp "$tmp/mtls/other.key" "$tmp/mtls/etc/caddy/dagu-proxy.key"
+    ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml" >/dev/null
+    serial_after=$(/usr/bin/openssl s_client -connect "127.0.0.1:$proxy_mtls_port" -servername dagu-proxy.local \
+        -cert "$tmp/mtls/edge.crt" -key "$tmp/mtls/edge.key" </dev/null 2>/dev/null \
+        | /usr/bin/openssl x509 -noout -serial)
+    [ -n "$serial_after" ] || fail "failed to read served TLS certificate serial after rotation"
+    [ "$serial_before" != "$serial_after" ] || fail "forced Caddy reload did not activate rotated cert ($serial_before == $serial_after)"
+
+    # 6. Disabling dagu_proxy_enabled removes dagu-proxy.caddy AND reloads live Caddy so the listener stops serving.
+    ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml" -e "dagu_proxy_enabled=false" >/dev/null
+    [ ! -e "$tmp/mtls/etc/caddy/system.d/dagu-proxy.caddy" ] || fail "disabling dagu_proxy_enabled did not remove dagu-proxy.caddy"
+    set +e
+    curl -sk --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+        --cert "$tmp/mtls/edge.crt" --key "$tmp/mtls/edge.key" \
+        "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health" >/dev/null 2>&1
+    disabled_rc=$?
+    set -e
+    [ "$disabled_rc" -ne 0 ] || fail "disabled mTLS proxy listener kept serving requests after reload!"
+
+    pass "in-container Caddy mTLS proxy enforces typed SANs, repairs/reloads rotated certs, and shuts down live listener when disabled"
+fi
 
 echo "PASSED: $checks checks"
