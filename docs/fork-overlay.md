@@ -132,5 +132,6 @@ enqueues `fork-sync` (workflows repository, `sub-dags/fork-sync.yml`), which bri
 validates each result with `trowel -validate`. `tests/github-apps.sh` renders the files that use
 the GitHub App map for upstream's entry and a fork's, and checks the failures. `tests/fork-overlay.sh` runs the overlay
 tasks of `container.yml` against a throwaway `fork/` folder and a temporary destination.
-Both need `ansible` and `trowel`, change nothing outside a temporary directory and do not run the
-playbook.
+Both need `ansible` and `trowel`. The Trowel test uses `yq` to check that the
+workflows relay enqueues the standard workflow sync. Both tests write only to a
+temporary directory.

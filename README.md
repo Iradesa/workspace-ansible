@@ -67,6 +67,29 @@ See [Approval watcher](docs/approval-watcher.md) to configure or test the
 A workspace on forks adds its own vars, `/etc` templates and tasks under `fork/`, which
 upstream never commits to; see [docs/fork-overlay.md](docs/fork-overlay.md).
 
+## Standard workflows
+
+Ansible installs `/workflows/local/dags/_managed/workspace-standard.yml` and
+runs its sync script before Dagu starts. If the seed fails, Ansible prints a
+warning and Dagu retries on its five-minute schedule. The DAG sends a
+notification if its sync fails. Trowel's `<workspace>-workflows` relay
+also enqueues it on workflows pushes. The DAG skips refs other than
+`refs/heads/main` and syncs from the current head of `main`.
+
+The copies and their source commit live under
+`/workflows/local/dags/_standard/`, which Ansible adds to Git's
+`info/exclude`. Run `/workflows/main/bin/workspace-standard status` to check
+whether the installed copies match GitHub.
+
+Dagu 2.27 needs the full path to enqueue this DAG by hand.
+
+```sh
+dagu enqueue --config /etc/dagu/config.yml /workflows/local/dags/_managed/workspace-standard.yml
+```
+
+Run `tests/workspace-standard-sync.sh` to check that a failed fetch still
+restores the cached copies and reports failure.
+
 ## Dagu failure triage
 
 The playbook configures Dagu with `auth.mode: none` by default (overrideable via
