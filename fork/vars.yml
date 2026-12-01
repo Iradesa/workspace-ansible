@@ -1,0 +1,27 @@
+dotfiles_repo: https://github.com/iradesa/workspace-dotfiles.git
+github_apps:
+  iradesa:
+    harnesses:
+      antigravity: iradesa-gemini[bot]
+      claude: iradesa-claude[bot]
+      codex: iradesa-codex[bot]
+      pi: iradesa-pi[bot]
+    automation:
+      login: iradesa-automation[bot]
+      user_id: 363717446
+    apps:
+      iradesa-automation[bot]:
+        app_id: 6015286
+        transit_key: gh-app-iradesa-automation
+      iradesa-claude[bot]:
+        app_id: 6015332
+        transit_key: gh-app-iradesa-claude
+      iradesa-codex[bot]:
+        app_id: 6015386
+        transit_key: gh-app-iradesa-codex
+      iradesa-gemini[bot]:
+        app_id: 6015417
+        transit_key: gh-app-iradesa-gemini
+      iradesa-pi[bot]:
+        app_id: 6015451
+        transit_key: gh-app-iradesa-pi
