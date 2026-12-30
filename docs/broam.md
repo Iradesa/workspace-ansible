@@ -1,6 +1,6 @@
 # Broam
 
-[Broam](https://github.com/wyrd-company/broam) divides the weekly limits of our coding-agent subscriptions into budgets. Its hook asks Broam before each turn of Claude Code, Codex and Antigravity whether the turn may begin. A workspace takes part when `/etc/workspace/config.yml` has Broam's address, in `broam_url`. Without it, the playbook installs nothing of Broam.
+[Broam](https://github.com/wyrd-company/broam) divides the weekly limits of our coding-agent subscriptions into budgets. Its hook asks Broam before each turn of Claude Code, Codex and Antigravity whether the turn may begin. A workspace takes part when `/etc/workspace/config.yml` has Broam's address, in `broam_url`. Without it, or while `broam_hook_version` in `vars/broam.yml` is empty, the playbook installs nothing of Broam.
 
 Three repositories do one part each. A rebuild with only some of them in place works, and Broam is off until all three are.
 
@@ -28,7 +28,7 @@ Nothing here stops a rebuild. When the package cannot be fetched or is incomplet
 
 ## Upgrading the hook
 
-`broam_hook_version` in `vars/broam.yml` is the only pin. Renovate updates it through the `customManagers` rule in `renovate.json`. The dotfiles use whichever version is installed, and join again when it changes. The earlier hook file stays until the next rebuild, because open threads still run it.
+`broam_hook_version` in `vars/broam.yml` is the only pin. It is empty until Broam is rolled out. Setting it is what starts the workspaces that have an address joining, at their next rebuild or `ansible-sync`, and emptying it takes the hook out of all of them. Once it is set, Renovate updates it through the `customManagers` rule in `renovate.json`. The dotfiles use whichever version is installed, and join again when it changes. The earlier hook file stays until the next rebuild, because open threads still run it.
 
 To try a version that is not published, set `broam_hook_package` to a packed file or another URL, together with `broam_hook_version`, in `fork/vars.yml` on a branch.
 

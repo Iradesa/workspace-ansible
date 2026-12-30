@@ -46,6 +46,11 @@ for f in $byhand; do [ "$(cat "$f")" = mine ] || fail "no address: $f is not as 
 cp "$tmp/root/etc/codex/config.toml" "$tmp/codex-without"
 rm -rf "$tmp/root/usr" "$tmp/root/etc/broam" "$tmp/root/etc/claude-code"
 
+# While no version is set, the address changes nothing
+run https://broam.example.com ''
+[ "$(files)" = ./etc/codex/config.toml ] || fail "no version: $(files)"
+cmp "$tmp/root/etc/codex/config.toml" "$tmp/codex-without" || fail "no version: Codex's file is not as it was"
+
 # 2. With the address: the files are, byte for byte, those of `broam-hook setup`
 run ' https://broam.example.com ' 1.0.0
 [ "$(cat "$tmp/root/etc/broam/hook.yml")" = 'broam-url: "https://broam.example.com"' ] || fail "the address is wrong"

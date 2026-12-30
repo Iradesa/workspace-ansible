@@ -1,9 +1,9 @@
 ---
-# Broam's hook for Claude Code and Codex, in a workspace that has Broam's address (docs/broam.md). Without the address it
-# does nothing, or takes out what it installed before.
+# Broam's hook for Claude Code and Codex, in a workspace that has Broam's address (docs/broam.md). Without the address, or
+# while no version of the hook is set, it does nothing, or takes out what it installed before.
 - name: Read Broam's address
   ansible.builtin.set_fact:
-    broam_address: "{{ broam_url | default('', true) | string | trim }}"
+    broam_address: "{{ broam_url | default('', true) | string | trim if broam_hook_version else '' }}"
     broam_package_dir: /usr/local/share/broam-hook
     broam_hook_dir: /usr/local/lib/broam
 
