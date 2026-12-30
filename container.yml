@@ -7,6 +7,7 @@
   # options and fork/vars.yml, both loaded with include_vars, take precedence: a fork's github_apps replaces it.
   vars_files:
     - vars/github_apps.yml
+    - vars/broam.yml
   # The commands that a task runs come from directories that only root can write. The mkdir and rm that Ansible runs
   # around each task use the PATH that ansible-playbook got, which the Ansible Feature protects from 1.1.0.
   environment:
@@ -90,6 +91,11 @@
     # After the fork's variables, which may set its organisation's entry; before anything uses github_app
     - name: Check this organisation's GitHub Apps
       ansible.builtin.import_tasks: tasks/github_apps.yml
+
+    # Before the templates: Codex's configuration names the hook file
+    - name: Install Broam's hook
+      ansible.builtin.import_tasks: tasks/broam.yml
+      become: true
 
     - name: Apply system-wide configurations as root
       become: true
@@ -698,6 +704,14 @@
             VAULT_ADDR: "{{ lookup('env', 'VAULT_ADDR') | default('unix:///run/wyrwood/vault.sock', true) }}"
           register: dagu_triage_reconcile_result
           changed_when: "(dagu_triage_reconcile_result.stdout | default('{}') | from_json).changed | default(false)"
+
+    # After the dotfiles, which run its `remove` command
+    - name: Remove the package of Broam's hook when the workspace has no address
+      when: broam_address | length == 0
+      become: true
+      ansible.builtin.file:
+        path: "{{ broam_package_dir }}"
+        state: absent
 
     # After the dotfiles and the Toha version check. The install runs toha from brew, as vscode.
     - name: Install toha templates as root

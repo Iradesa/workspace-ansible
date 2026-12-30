@@ -26,6 +26,8 @@ Trowel wakes T3 Code threads for their Discord conversations. Its `<workspace>-d
 The GitHub Apps that agents and automation act as come from one map keyed by organisation, `github_apps` in `vars/github_apps.yml`; the playbook renders the entry for `org` to `/etc/gh-vault-agent-app-token/config.yml` and the automation identity. See
 [GitHub Apps](docs/github-apps.md).
 
+In a workspace with `broam_url` in its options, the playbook installs the hook that asks [Broam](https://github.com/wyrd-company/broam) before each turn of Claude Code and Codex. See [Broam](docs/broam.md).
+
 See [Approval watcher](docs/approval-watcher.md) to configure or test the `t3c-approvals` service.
 
 The playbook installs `/etc/services.d/user-services`, a legacy s6-overlay longrun that runs a `vscode`-owned `s6-svscan` supervisor on `/home/vscode/.local/state/user-services` as a sibling of `t3code-server` under PID 1. Agents manage long-lived servers and workspace-hosted sites in that supervisor through `workspace-service` (from `workspace-dotfiles`), so services outlive T3 Code threads without needing `sudo`. Live `ansible-sync` adds the supervisor when it is not running yet and never restarts an already-running supervisor, so active user services are undisturbed and a changed `run` script takes effect at the next container start. Run `tests/user-services.sh` to verify deployment, idempotency, root-boundary hygiene, and live supervision.

@@ -1,0 +1,8 @@
+---
+# Broam's hook (docs/broam.md). This is the only place that pins its version: the dotfiles run the `setup` command of the
+# package that the playbook installs.
+# renovate: datasource=npm depName=@wyrd-company/broam-hook
+broam_hook_version: 0.1.0
+
+# The packed npm package, as a URL or as a file in the workspace.
+broam_hook_package: https://registry.npmjs.org/@wyrd-company/broam-hook/-/broam-hook-{{ broam_hook_version }}.tgz

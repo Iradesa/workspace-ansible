@@ -8,5 +8,15 @@
       "matchDatasources": ["galaxy-collection"],
       "minimumReleaseAgeBehaviour": "timestamp-required"
     }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions in vars/ with a renovate comment above them.",
+      "managerFilePatterns": ["/^vars/.+\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\w+: (?<currentValue>\\S+)"
+      ]
+    }
   ]
 }

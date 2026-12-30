@@ -1,0 +1,41 @@
+# Broam
+
+[Broam](https://github.com/wyrd-company/broam) divides the weekly limits of our coding-agent subscriptions into budgets. Its hook asks Broam before each turn of Claude Code, Codex and Antigravity whether the turn may begin. A workspace takes part when `/etc/workspace/config.yml` has Broam's address, in `broam_url`. Without it, the playbook installs nothing of Broam.
+
+Three repositories do one part each. A rebuild with only some of them in place works, and Broam is off until all three are.
+
+| Repository | Its part |
+| --- | --- |
+| `workspace-template` | Asks for the address and renders it as `broam_url` |
+| `workspace-ansible` | `tasks/broam.yml`: the package, and the hook of Claude Code and Codex for the whole machine |
+| `workspace-dotfiles` | Antigravity's hook, and `broam-hook setup`, which joins the workspace and gives the agents Broam's tools ([its guide](https://github.com/wyrd-company/workspace-dotfiles/blob/main/docs/broam.md)) |
+
+## What the playbook installs
+
+| Path | What it is |
+| --- | --- |
+| `/usr/local/share/broam-hook/<version>/`, and `current` beside it | The npm package `@wyrd-company/broam-hook`, unpacked. The dotfiles run its commands from here |
+| `/usr/local/lib/broam/broam-hook-<digest>.mjs` | The hook, named by the first 16 digits of its SHA-256 |
+| `/etc/claude-code/managed-settings.d/broam.json` | Claude Code's `UserPromptSubmit` and `Stop` hooks |
+| `/etc/codex/config.toml` | Codex's `UserPromptSubmit` and `Stop` hooks, beside the git-operator hook |
+| `/etc/broam/hook.yml` | Broam's address. The workspace's token is in the user's own `~/.config/broam/hook.yml` |
+
+The commands in these files are, character for character, those that `broam-hook setup` writes. So `setup` finds them done, changes nothing in `/etc`, and needs no administrator.
+
+**Who owns `/etc/codex/hooks.json`.** Nobody does, and it should not exist here. All of Codex's hooks for the whole machine are in `/etc/codex/config.toml`, which this playbook renders. Codex reads both files, but warns at each start when one folder has hooks in both. A tool that needs a hook in Codex adds it to `templates/etc/codex/config.toml.j2`. A fork that replaces that template has to add Broam's two entries to its own.
+
+Nothing here stops a rebuild. When the package cannot be fetched, the playbook says so and goes on. The agents then work without the hook, or with the version from before. Without the workspace's token, or while Broam does not answer, the hook lets each turn go ahead.
+
+## Upgrading the hook
+
+`broam_hook_version` in `vars/broam.yml` is the only pin. Renovate updates it through the `customManagers` rule in `renovate.json`. The dotfiles use whichever version is installed, and join again when it changes. The earlier hook file stays until the next rebuild, because open threads still run it.
+
+To try a version that is not published, set `broam_hook_package` to a packed file or another URL, together with `broam_hook_version`, in `fork/vars.yml` on a branch.
+
+## Taking a workspace out
+
+Empty the address and rebuild. The playbook takes its files out. T3 Code's settings and Antigravity's hooks outlive the rebuild. When they still name the hook, the playbook fetches the package once more, the dotfiles run its `remove` command, and the playbook deletes the package. Then press **Remove** beside the workspace on Broam's **Budget** page, and end its sessions in T3 Code: `t3 auth session list` names them `Broam`, and `t3 auth session revoke <session-id>` ends one.
+
+## Tests
+
+`tests/broam.sh` runs `tasks/broam.yml` in a temporary directory with a stand-in for the package: with the address, without it, with an upgrade, with a package that cannot be fetched, and with the address taken away.

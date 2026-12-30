@@ -20,6 +20,22 @@ type = "command"
 command = "sh {{ agent_marketplace_dir }}/plugins/git-operator/scripts/session-start.sh"
 timeout = 10
 
+{% if broam_hook_file | default('') %}
+# Broam's hook, before and after each turn (docs/broam.md in workspace-ansible). Here and not in /etc/codex/hooks.json:
+# Codex warns at each start when one folder has both.
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "node {{ broam_hook_file }} begin codex"
+timeout = 10
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "node {{ broam_hook_file }} end codex"
+timeout = 10
+
+{% endif %}
 # The mnemonic memory server. Like the hook above, it runs the plugin's script from the checkout:
 # a system layer cannot install a plugin for each user. The script starts the server under
 # envconsul with /etc/mnemonic/config.hcl, which reads the Xolotl embedding key from Vault.
