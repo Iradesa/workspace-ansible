@@ -7,25 +7,9 @@
     broam_package_dir: /usr/local/share/broam-hook
     broam_hook_dir: /usr/local/lib/broam
 
-# T3 Code's settings and Antigravity's hooks outlive a rebuild. When the address is gone and they still name the hook, the
-# dotfiles take it out with the package's own `remove`, so the package has to be here for this run.
-- name: Look for what the dotfiles still have to take out
-  when: broam_address | length == 0
-  become_user: vscode
-  ansible.builtin.command:
-    argv:
-      - grep
-      - -qsF
-      - "{{ broam_hook_dir }}/broam-hook-"
-      - /home/vscode/.t3/userdata/settings.json
-      - /home/vscode/.gemini/config/hooks.json
-  register: broam_leftovers
-  changed_when: false
-  failed_when: false
-
 # Agents work without the hook, so a package that cannot be fetched stops nothing. An earlier version stays in use.
 - name: Install the package
-  when: broam_address | length > 0 or broam_leftovers.rc == 0
+  when: broam_address | length > 0
   block:
     - name: Create the package's directory
       ansible.builtin.file:
@@ -40,10 +24,25 @@
         src: "{{ broam_hook_package }}"
         dest: "{{ broam_package_dir }}/{{ broam_hook_version }}"
         remote_src: true
-        creates: "{{ broam_package_dir }}/{{ broam_hook_version }}/package/dist/cli.mjs"
+        creates: "{{ broam_package_dir }}/{{ broam_hook_version }}/complete"
         owner: root
         group: root
         mode: u=rwX,go=rX
+
+    # The next run unpacks it again when this one was interrupted, and the version from before stays in use.
+    - name: Check that the package has its command and its hook
+      ansible.builtin.command:
+        cmd: test -s dist/cli.mjs -a -s dist/hook.mjs
+        chdir: "{{ broam_package_dir }}/{{ broam_hook_version }}/package"
+      changed_when: false
+
+    - name: Note that this version is complete
+      ansible.builtin.copy:
+        content: ''
+        dest: "{{ broam_package_dir }}/{{ broam_hook_version }}/complete"
+        owner: root
+        group: root
+        mode: '0644'
 
     - name: Use this version
       ansible.builtin.file:
@@ -84,7 +83,6 @@
         mode: '0755'
       loop:
         - "{{ broam_hook_dir }}"
-        - /etc/broam
         - /etc/claude-code/managed-settings.d
 
     - name: Install the hook file
@@ -105,8 +103,20 @@
         group: root
         mode: '0644'
 
-    # Broam's settings for the whole machine. The dotfiles join the workspace to the address in it.
-    - name: Give the hook Broam's address
+# Broam's settings for the whole machine, also when the package could not be fetched: the dotfiles join the workspace to this
+# address, and take Broam out when the file is gone.
+- name: Give the hook Broam's address
+  when: broam_address | length > 0
+  block:
+    - name: Create the directory of Broam's settings
+      ansible.builtin.file:
+        path: /etc/broam
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Write Broam's address
       ansible.builtin.copy:
         content: "broam-url: {{ broam_address | to_json }}\n"
         dest: /etc/broam/hook.yml
@@ -114,7 +124,8 @@
         group: root
         mode: '0644'
 
-# Only what this file installed: a workspace that never had the address has no package directory.
+# Without the address: only what this file installed goes, and only this file makes the package's directory. Broam that somebody
+# set up here by hand stays. After a rebuild none of it is there, and the dotfiles take Broam out of the user's own files.
 - name: Look for an installation from before
   when: broam_address | length == 0
   ansible.builtin.stat:
@@ -123,10 +134,45 @@
 
 - name: Take the hook out
   when: broam_address | length == 0 and broam_installed.stat.exists
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /etc/claude-code/managed-settings.d/broam.json
-    - /etc/broam/hook.yml
-    - "{{ broam_hook_dir }}"
+  block:
+    - name: Find the hooks that were installed from the package
+      ansible.builtin.find:
+        paths: "{{ broam_package_dir }}"
+        patterns: hook.mjs
+        recurse: true
+        get_checksum: true
+        checksum_algorithm: sha256
+      register: broam_installed_hooks
+
+    - name: Delete the hook files
+      ansible.builtin.file:
+        path: "{{ broam_hook_dir }}/broam-hook-{{ item.checksum[:16] }}.mjs"
+        state: absent
+      loop: "{{ broam_installed_hooks.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Have Claude Code run it no more
+      when: broam_installed_hooks.files | length > 0
+      ansible.builtin.file:
+        path: /etc/claude-code/managed-settings.d/broam.json
+        state: absent
+
+    - name: Delete Broam's address
+      ansible.builtin.file:
+        path: /etc/broam/hook.yml
+        state: absent
+
+    - name: Delete the directories when nothing else is in them
+      ansible.builtin.command:
+        argv: [rmdir, --ignore-fail-on-non-empty, "{{ item }}"]
+        removes: "{{ item }}"
+      loop:
+        - "{{ broam_hook_dir }}"
+        - /etc/broam
+
+    # Last, so that an interrupted run is finished by the next
+    - name: Delete the package
+      ansible.builtin.file:
+        path: "{{ broam_package_dir }}"
+        state: absent

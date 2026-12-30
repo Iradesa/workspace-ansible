@@ -705,14 +705,6 @@
           register: dagu_triage_reconcile_result
           changed_when: "(dagu_triage_reconcile_result.stdout | default('{}') | from_json).changed | default(false)"
 
-    # After the dotfiles, which run its `remove` command
-    - name: Remove the package of Broam's hook when the workspace has no address
-      when: broam_address | length == 0
-      become: true
-      ansible.builtin.file:
-        path: "{{ broam_package_dir }}"
-        state: absent
-
     # After the dotfiles and the Toha version check. The install runs toha from brew, as vscode.
     - name: Install toha templates as root
       become: true

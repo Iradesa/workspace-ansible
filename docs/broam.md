@@ -24,7 +24,7 @@ The commands in these files are, character for character, those that `broam-hook
 
 **Who owns `/etc/codex/hooks.json`.** Nobody does, and it should not exist here. All of Codex's hooks for the whole machine are in `/etc/codex/config.toml`, which this playbook renders. Codex reads both files, but warns at each start when one folder has hooks in both. A tool that needs a hook in Codex adds it to `templates/etc/codex/config.toml.j2`. A fork that replaces that template has to add Broam's two entries to its own.
 
-Nothing here stops a rebuild. When the package cannot be fetched, the playbook says so and goes on. The agents then work without the hook, or with the version from before. Without the workspace's token, or while Broam does not answer, the hook lets each turn go ahead.
+Nothing here stops a rebuild. When the package cannot be fetched or is incomplete, the playbook says so and goes on. The agents then work without the hook, or with the version from before. Without the workspace's token, or while Broam does not answer, the hook lets each turn go ahead.
 
 ## Upgrading the hook
 
@@ -34,8 +34,12 @@ To try a version that is not published, set `broam_hook_package` to a packed fil
 
 ## Taking a workspace out
 
-Empty the address and rebuild. The playbook takes its files out. T3 Code's settings and Antigravity's hooks outlive the rebuild. When they still name the hook, the playbook fetches the package once more, the dotfiles run its `remove` command, and the playbook deletes the package. Then press **Remove** beside the workspace on Broam's **Budget** page, and end its sessions in T3 Code: `t3 auth session list` names them `Broam`, and `t3 auth session revoke <session-id>` ends one.
+Empty the address and rebuild, or run `ansible-sync`. The playbook deletes the files that it installed. T3 Code's settings and Antigravity's hooks outlive a rebuild, and the dotfiles take Broam out of them, with a copy of the package's `remove` command that they kept when the workspace joined. So nothing has to be fetched for it.
+
+Two things are left for a person. Press **Remove** beside the workspace on Broam's **Budget** page. Then end Broam's sessions in T3 Code: `t3 auth session list` names them `Broam`, and `t3 auth session revoke <session-id>` ends one. Until then they stay until they expire.
+
+Broam that somebody set up by hand, in a workspace that never had the address, is left alone.
 
 ## Tests
 
-`tests/broam.sh` runs `tasks/broam.yml` in a temporary directory with a stand-in for the package: with the address, without it, with an upgrade, with a package that cannot be fetched, and with the address taken away.
+`tests/broam.sh` runs `tasks/broam.yml` in a temporary directory with a stand-in for the package: with the address, without it, with an upgrade, with a package that cannot be fetched or is incomplete, with the address taken away, and beside an installation by hand.
